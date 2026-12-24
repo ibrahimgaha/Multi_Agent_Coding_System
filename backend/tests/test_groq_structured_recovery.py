@@ -56,7 +56,7 @@ def test_groq_wire_format_and_successful_parse(monkeypatch):
             result, _ = await provider.structured(EditBatch, "Edit", {})
         assert result.summary == "No changes"
         payload = captured[0]
-        assert payload["max_completion_tokens"] == 3072
+        assert payload["max_completion_tokens"] == 2048
         assert payload["response_format"]["type"] == "json_schema"
         assert payload["response_format"]["json_schema"]["strict"] is True
         assert not {"stop", "temperature", "reasoning_effort"} & payload.keys()
@@ -136,7 +136,7 @@ def test_json_error_reports_safe_details_without_generated_source(monkeypatch):
     monkeypatch.setattr(provider, "_chat_model", lambda: chat)
     with pytest.raises(StructuredOutputRejected, match="HTTP 400, json_validate_failed") as exc:
         asyncio.run(provider.structured(EditBatch, "Edit", {}))
-    assert len(chat.calls) == 4
+    assert len(chat.calls) == 3
     assert exc.value.diagnostics[-1].status == "failed"
     summary = generation_summary(rejected().body, EditBatch)
     assert summary["json_valid"] is True
@@ -182,7 +182,7 @@ def test_single_file_json_rejection_retries_with_explicit_edit_batch_fields(monk
     assert result.summary == "No changes"
     assert len(chat.calls) == 3
     assert "required top-level keys" not in chat.calls[0]
-    assert "required top-level keys" not in chat.calls[1]
+    assert "required top-level keys" in chat.calls[1]
     assert "required top-level keys" in chat.calls[2]
     assert [report.status for report in reports] == ["failed", "failed", "completed"]
 
@@ -194,7 +194,7 @@ def test_json_mode_fallback_returns_pydantic_edit_batch(monkeypatch):
         async def handle(request):
             payload = json.loads(request.content)
             captured.append(payload)
-            if len(captured) <= 3:
+            if len(captured) <= 2:
                 return httpx.Response(400, request=request, json=rejected().body)
             result = {
                 "edits": [],
@@ -229,12 +229,12 @@ def test_json_mode_fallback_returns_pydantic_edit_batch(monkeypatch):
     assert isinstance(result, EditBatch)
     assert result.implementation_tasks == ["Inspect the supplied module"]
     assert [call["response_format"]["type"] for call in captured] == [
-        "json_schema", "json_schema", "json_schema", "json_object",
+        "json_schema", "json_schema", "json_object",
     ]
-    assert all(call["response_format"]["json_schema"]["strict"] is True for call in captured[:3])
+    assert all(call["response_format"]["json_schema"]["strict"] is True for call in captured[:2])
+    assert "required top-level keys" in captured[1]["messages"][0]["content"]
     assert "required top-level keys" in captured[2]["messages"][0]["content"]
-    assert "required top-level keys" in captured[3]["messages"][0]["content"]
-    assert [report.status for report in reports] == ["failed", "failed", "failed", "completed"]
+    assert [report.status for report in reports] == ["failed", "failed", "completed"]
     assert reports[-1].reduction_reason == (
         "Fell back to JSON mode after repeated strict schema rejection."
     )
@@ -247,7 +247,7 @@ def test_json_mode_fallback_still_rejects_schema_invalid_json(monkeypatch):
         async def handle(request):
             payload = json.loads(request.content)
             captured.append(payload)
-            if len(captured) <= 3:
+            if len(captured) <= 2:
                 return httpx.Response(400, request=request, json=rejected().body)
             return httpx.Response(200, request=request, json={
                 "id": "test", "object": "chat.completion", "created": 1,
@@ -273,11 +273,11 @@ def test_json_mode_fallback_still_rejects_schema_invalid_json(monkeypatch):
         return captured
 
     captured = asyncio.run(run())
-    assert len(captured) == 4
+    assert len(captured) == 3
     assert captured[-1]["response_format"] == {"type": "json_object"}
 
 
-def test_edit_validation_failure_splits_and_preserves_source(tmp_path, monkeypatch):
+def test_edit_batches_preserve_source_and_prior_changes(tmp_path, monkeypatch):
     config, workspace, request = make_worker(tmp_path, 2)
     provider = ModelProvider(config)
     batches = []
@@ -293,8 +293,9 @@ def test_edit_validation_failure_splits_and_preserves_source(tmp_path, monkeypat
                 result = FileSelection(paths=data["files"])
             else:
                 batches.append(data["contents"])
-                if len(data["contents"]) > 1:
-                    raise rejected()
+                if len(batches) > 1:
+                    assert data["previous_changes"][0]["path"] == "module_0.py"
+                    assert data["previous_changes"][0]["content"].endswith("# edit\n")
                 result = EditBatch(edits=[
                     {"path": p, "operation": "modify", "content": c + "# edit\n"}
                     for p, c in data["contents"].items()],
@@ -303,7 +304,7 @@ def test_edit_validation_failure_splits_and_preserves_source(tmp_path, monkeypat
 
     monkeypatch.setattr(provider, "_chat_model", Chat)
     result = asyncio.run(run_worker(request, config, provider))
-    assert [len(batch) for batch in batches] == [2, 1, 1]
+    assert [len(batch) for batch in batches] == [1, 1]
     assert len(result.changed_files) == 2
     assert all(workspace.read(path).endswith("# edit\n") for path in result.changed_files)
 
@@ -317,5 +318,5 @@ def test_single_file_validation_failure_does_not_retry_or_write(tmp_path, monkey
     monkeypatch.setattr(provider, "_chat_model", lambda: chat)
     with pytest.raises(ProviderUnavailable, match="did not match the EditBatch schema"):
         asyncio.run(run_worker(request, config, provider))
-    assert len(chat.calls) == 5
+    assert len(chat.calls) == 4
     assert workspace.changes()[0] == []

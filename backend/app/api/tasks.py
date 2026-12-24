@@ -5,6 +5,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Request, Response
 
+from app.schemas.execution import DeploymentApproval
 from app.schemas.tasks import ChatMessage, CreateTask, Plan, TaskView
 from app.services.task_store import TaskError
 from app.services.tasks import TaskService
@@ -71,6 +72,18 @@ async def approve(task_id: UUID, request: Request, user: User) -> TaskView:
 @router.post("/tasks/{task_id}/reject", response_model=TaskView)
 async def reject(task_id: UUID, request: Request, user: User) -> TaskView:
     return await service(request).resume(task_id, user, "reject", False)
+
+
+@router.post("/tasks/{task_id}/deploy", response_model=TaskView)
+async def deploy(task_id: UUID, body: DeploymentApproval, request: Request, user: User) -> TaskView:
+    return await service(request).resume(
+        task_id, user, "deploy", {"action": "deploy", "approval": body.model_dump()}
+    )
+
+
+@router.post("/tasks/{task_id}/reject-deployment", response_model=TaskView)
+async def reject_deployment(task_id: UUID, request: Request, user: User) -> TaskView:
+    return await service(request).resume(task_id, user, "reject_deployment", {"action": "reject"})
 
 
 @router.post("/chat", response_model=TaskView)

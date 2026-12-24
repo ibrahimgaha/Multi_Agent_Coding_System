@@ -1,12 +1,12 @@
 # Phase 3 execution
 
-The default Compose file retains the Phase 2 analysis-only workflow. The Phase 3 override enables execution against a separately configured source directory. The original source is mounted read-only. Changes stay in a task-specific workspace and are never pushed or copied back automatically.
+The default Compose file retains the Phase 2 analysis-only workflow. The Phase 3 override enables execution against a separately configured source directory. The original source is mounted read-only. Changes stay in a task-specific workspace and are pushed to GitHub only after explicit deployment approval.
 
 ## Workflow
 
 LangGraph assesses the request, clarifies it, proposes a plan and waits for approval. The existing Development Agent first returns its analysis. The graph then snapshots supported source files, calls the Development Agent to select and edit files, calls the Testing Agent to add tests and execute pytest, and calls the Code Review Agent to inspect the diff. Failed tests and critical review findings route back to development. The repair count is bounded by `MAX_REPAIRS` from 0 to 3. An unresolved failure stops the task.
 
-The three execution services communicate through A2A JSON-RPC and return validated artifacts. The graph records results, timings, test output and repair attempts in PostgreSQL checkpoints. Approval interrupts can be resumed through the existing API. If a Git source is detected, the system initializes an independent task repository with a baseline commit and a task branch. A second approval is required to commit generated changes. The original repository history is not copied. A non-Git source produces a diff and a Git limitation notice.
+The three execution services communicate through A2A JSON-RPC and return validated artifacts. The graph records results, timings, test output and repair attempts in PostgreSQL checkpoints. Task snapshots and diffs do not require Git. A deterministic Deployment Agent prepares a separate checkout only after the user approves a named branch. It never merges or deploys to production.
 
 ## Setup
 
@@ -16,6 +16,8 @@ Use Docker Desktop with Linux containers. Choose a source directory outside the 
 | --- | --- |
 | `REPOSITORY_HOST_ROOT` | Absolute host path to the source repository |
 | `SANDBOX_TOKEN` | Shared secret for signed worker requests and the runner |
+| `GITHUB_REPOSITORY_URL` | HTTPS GitHub repository URL, defaulting to the configured example repository |
+| `GITHUB_TOKEN` | Backend-only GitHub token with Contents write permission for the target repository |
 | `SANDBOX_TIMEOUT_SECONDS` | Maximum pytest runtime, 5–600 seconds, default 120 |
 | `MAX_REPAIRS` | Maximum repair attempts, 0–3, default 3 |
 | `LLM_PROVIDER`, `LLM_MODEL` | Existing model provider and model configuration |
@@ -23,6 +25,7 @@ Use Docker Desktop with Linux containers. Choose a source directory outside the 
 | `GROQ_TOKEN_BUDGET` | Token allowance for the configured Groq tier, default 8000 |
 | `GROQ_BUDGET_UTILIZATION` | Fraction used for estimated input plus output, default 0.85 |
 | `GROQ_OUTPUT_TOKENS` | Maximum completion allowance, default 1536 |
+| `GROQ_EDIT_OUTPUT_TOKENS` | Per-edit completion allowance, default and maximum 2048 |
 | `GROQ_CONTEXT_RETRIES` | Maximum batch split depth after a size rejection, default 4 |
 | `GROQ_RATE_RETRIES` | Maximum temporary rate-limit retries, default 2 |
 | `GROQ_MAX_BACKOFF_SECONDS` | Maximum wait for a temporary rate limit, default 65 |
@@ -31,7 +34,10 @@ Use Docker Desktop with Linux containers. Choose a source directory outside the 
 
 Groq token counts are estimates using the serialized messages and tool schema, with
 headroom for tokenization differences. The output allowance is sent to the provider.
-Size rejections split batches of complete files. A file that cannot fit on its own
+Development processes files sequentially and supplies prior changes as budget permits.
+Existing larger files use exact patches. Truncated completions are never applied.
+An edit can retry as a smaller patch or with safely focused source when possible.
+Size rejections split selection batches of complete files. A file that cannot fit on its own
 requires a narrower task, a smaller file, or a larger provider allowance. Temporary
 rate limits use bounded backoff. Execution history records the estimates and
 sanitized provider diagnostics for each attempt. Local runs can enable the Redis
@@ -56,11 +62,13 @@ Worker requests are signed with the shared secret and expire after five minutes.
 
 ## API and monitoring
 
-The existing task routes remain available. `POST /api/v1/tasks` accepts optional `allowed_deletions` alongside `request` and `acceptance_criteria`. The dashboard shows the execution history, diff, test output, review findings, branch and commit. Use `POST /api/v1/tasks/{task_id}/approve` or `/reject` for the pending plan or commit approval. A rejected commit leaves changes in the isolated workspace.
+The existing task routes remain available. `POST /api/v1/tasks` accepts optional `allowed_deletions` alongside `request` and `acceptance_criteria`. Use `/approve` and `/reject` for plan approval. After testing and review, the dashboard requires a user-supplied branch name. `POST /api/v1/tasks/{task_id}/deploy` accepts `branch` and the reviewed `snapshot_digest`. `POST /api/v1/tasks/{task_id}/reject-deployment` leaves the workspace untouched. Deployment reports include the branch, commit and GitHub URL.
+
+The agent rejects protected paths and detected credentials, checks the reviewed snapshot, and verifies the Git index before committing. For an existing repository, modified and deleted files must match the task baseline on the remote default branch. An empty repository receives only approved files on the supplied branch. GitHub may make that first branch the default. Pushes use a create-only lease and never overwrite existing branches. If the push outcome is uncertain, inspect the reported commit on GitHub before taking further action.
 
 Requests wait for the graph to reach its next interrupt or terminal state. Refreshing the task reads its last persisted checkpoint. The dashboard's Stop action permanently stops a task and signals the workers and test sandbox through Redis. An already-started commit cannot be stopped. Stop requires Redis to be reachable. Use `POST /api/v1/tasks/{task_id}/stop` to stop through the API.
 
-Delete removes the task's history and PostgreSQL checkpoints using `DELETE /api/v1/tasks/{task_id}`. Stop active tasks before deleting them. The isolated workspace, including any local commit, is retained on the task volume for manual recovery and cleanup. A process crash during a side effect may require manual inspection of the task workspace before retrying. The browser workspace key is a local bearer capability and is unsuitable for public multi-user deployment.
+Delete removes the task's history and PostgreSQL checkpoints using `DELETE /api/v1/tasks/{task_id}`. Stop active tasks before deleting them. The isolated workspace and deployment checkouts are retained on the task volume for manual recovery and cleanup. The browser workspace key is a local bearer capability and is unsuitable for public multi-user deployment.
 
 ## Tests
 

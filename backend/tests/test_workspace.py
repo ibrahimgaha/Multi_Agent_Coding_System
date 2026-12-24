@@ -1,13 +1,14 @@
 import asyncio
 import os
-import subprocess
+from datetime import UTC, datetime
 from uuid import uuid4
 
 import pytest
 
 from app.core.config import Settings
-from app.schemas.execution import FileEdit, WorkerRequest
+from app.schemas.execution import ExecutionReport, FileEdit, WorkerRequest
 from app.schemas.tasks import Plan
+from app.services.deployment import DeploymentError
 from app.services.execution import ExecutionService
 from app.services.workers import authorize, run_worker, sign
 from app.services.workspace import Workspace, WorkspaceError, safe_relative
@@ -91,31 +92,23 @@ def test_link_and_sensitive_content_rejected(workspace):
         )
 
 
-def test_task_git_branch_and_commit(workspace):
-    task = uuid4()
-    branch = workspace.init_git(task)
+def test_task_workspace_has_no_automatic_git_branch(workspace):
     workspace.apply([FileEdit(path="module.py", operation="modify", content="value = 2\n")], [])
-    commit = workspace.commit(task)
-    assert branch == f"task/{task}"
-    assert len(commit) == 40
-    result = subprocess.run(
-        ["git", "status", "--porcelain"],
-        cwd=workspace.work,
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    assert result.stdout == ""
+    assert not (workspace.work / ".git").exists()
+    assert not (workspace.task / "deployments").exists()
+    assert workspace.changes()[0] == ["module.py"]
 
 
-def test_commit_rejects_changes_after_review(workspace):
+def test_deployment_rejects_changes_after_review(workspace):
     settings = Settings(workspace_root=workspace.task.parent)
     service = ExecutionService(settings)
-    task_id = workspace.task.name
-    digest = workspace.digest()
+    report = ExecutionReport(
+        workspace_id=workspace.task_id, snapshot_digest=workspace.digest(),
+        started_at=datetime.now(UTC),
+    )
     workspace.apply([FileEdit(path="module.py", operation="modify", content="value = 3\n")], [])
-    with pytest.raises(WorkspaceError, match="after review"):
-        service.commit(task_id, digest)
+    with pytest.raises(DeploymentError, match="after review"):
+        service.deployment.approved_changes(workspace, report)
 
 
 def test_hard_links_are_rejected(workspace, tmp_path):

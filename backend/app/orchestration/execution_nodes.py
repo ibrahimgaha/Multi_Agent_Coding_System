@@ -8,7 +8,13 @@ from datetime import UTC, datetime
 from langgraph.graph import END
 from langgraph.types import interrupt
 
-from app.schemas.execution import ExecutionEvent, ExecutionReport
+from app.schemas.execution import (
+    DeploymentApproval,
+    DeploymentReport,
+    ExecutionEvent,
+    ExecutionReport,
+)
+from app.services.deployment import DeploymentError, validate_branch_name
 from app.services.execution import ExecutionService
 from app.services.worker_client import WorkerUnavailable
 from app.services.workspace import WorkspaceError
@@ -153,7 +159,7 @@ def install_execution(graph, service: ExecutionService, max_repairs: int):
                 current_step="repair",
                 feedback=review_result.review.model_dump_json()[:16000],
             )
-        elif not report.branch or not report.changed_files:
+        elif not report.changed_files:
             report.finished_at = datetime.now(UTC)
             result = update(report, current_status="completed", current_step="report")
         return result
@@ -185,29 +191,72 @@ def install_execution(graph, service: ExecutionService, max_repairs: int):
 
     def approval(state):
         report = report_of(state)
-        approved = interrupt(
+        decision = interrupt(
             {
-                "type": "commit_approval",
+                "type": "deployment_approval",
                 "changed_files": report.changed_files,
-                "branch": report.branch,
                 "diff": report.diff,
+                "snapshot_digest": report.snapshot_digest,
             }
         )
-        return {"commit_approved": approved is True, "current_step": "commit"}
+        if isinstance(decision, dict) and decision.get("action") == "reject":
+            report.deployment = DeploymentReport(status="rejected")
+            report.finished_at = datetime.now(UTC)
+            return update(report, current_status="rejected", current_step="report")
+        try:
+            if not isinstance(decision, dict) or decision.get("action") != "deploy":
+                raise DeploymentError("Explicit deployment approval and a branch are required.")
+            approval = DeploymentApproval.model_validate(decision.get("approval"))
+            validate_branch_name(approval.branch)
+            if approval.snapshot_digest != report.snapshot_digest:
+                raise DeploymentError("The reviewed workspace has changed. Deployment was stopped.")
+        except (ValueError, DeploymentError) as exc:
+            return fail(report, str(exc) if isinstance(exc, DeploymentError)
+                        else "Invalid deployment approval.")
+        report.deployment = DeploymentReport(status="approved", branch=approval.branch)
+        return update(report, current_status="committing", current_step="deployment_prepare")
 
-    async def commit(state):
+    async def deployment_prepare(state):
         report = report_of(state)
-        if not state.get("commit_approved"):
-            report.git_note = "Commit declined. Changes remain in the isolated workspace."
-        else:
-            try:
-                report.commit = await finish_blocking(
-                    service.commit, state["task_id"], report.snapshot_digest
-                )
-            except WorkspaceError as exc:
-                return fail(report, str(exc))
+        if not report.deployment or report.deployment.status != "approved":
+            return fail(report, "Explicit deployment approval is required.")
+        try:
+            report.deployment = await finish_blocking(
+                service.prepare_deployment, state["task_id"], report, report.deployment.branch
+            )
+        except (DeploymentError, WorkspaceError, OSError) as exc:
+            message = str(exc) if isinstance(exc, (DeploymentError, WorkspaceError)) else (
+                "Deployment checkout failed. The task workspace is preserved."
+            )
+            report.deployment.status = "failed"
+            report.deployment.error = message
+            return fail(report, message)
+        return update(report, current_step="deployment_push")
+
+    async def deployment_push(state):
+        report = report_of(state)
+        if not report.deployment or report.deployment.status != "prepared":
+            return fail(report, "Prepared deployment is missing.")
+        try:
+            report.deployment = await finish_blocking(
+                service.push_deployment, state["task_id"], report
+            )
+        except (DeploymentError, WorkspaceError, OSError) as exc:
+            message = str(exc) if isinstance(exc, (DeploymentError, WorkspaceError)) else (
+                "Deployment failed. The task workspace is preserved."
+            )
+            report.deployment.status = "failed"
+            report.deployment.error = message
+            return fail(report, message)
+        if report.deployment.status == "uncertain":
+            return fail(report, report.deployment.error or "Push outcome is unknown.")
+        report.branch = report.deployment.branch
+        report.commit = report.deployment.commit
         report.finished_at = datetime.now(UTC)
         return update(report, current_status="completed", current_step="report")
+
+    async def legacy_commit(state):
+        return fail(report_of(state), "Local commit approval is no longer supported.")
 
     for name, node in (
         ("inspect", inspect),
@@ -216,7 +265,9 @@ def install_execution(graph, service: ExecutionService, max_repairs: int):
         ("review", review),
         ("repair", repair),
         ("commit_approval", approval),
-        ("commit", commit),
+        ("commit", legacy_commit),
+        ("deployment_prepare", deployment_prepare),
+        ("deployment_push", deployment_push),
     ):
         graph.add_node(name, node)
     graph.add_conditional_edges(
@@ -244,5 +295,15 @@ def install_execution(graph, service: ExecutionService, max_repairs: int):
         lambda s: "end" if s["current_status"] == "failed" else "develop",
         {"end": END, "develop": "develop"},
     )
-    graph.add_edge("commit_approval", "commit")
+    graph.add_conditional_edges(
+        "commit_approval",
+        lambda s: "prepare" if s["current_status"] == "committing" else "end",
+        {"prepare": "deployment_prepare", "end": END},
+    )
+    graph.add_conditional_edges(
+        "deployment_prepare",
+        lambda s: "push" if s["current_status"] == "committing" else "end",
+        {"push": "deployment_push", "end": END},
+    )
+    graph.add_edge("deployment_push", END)
     graph.add_edge("commit", END)

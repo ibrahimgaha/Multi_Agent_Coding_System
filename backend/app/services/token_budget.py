@@ -13,6 +13,13 @@ from pydantic import BaseModel
 
 from app.core.config import Settings
 
+MAX_EDIT_OUTPUT_TOKENS = 2048
+
+
+def edit_output_cap(settings: Settings) -> int:
+    # Older installations may still configure 4096 in their environment.
+    return min(settings.groq_edit_output_tokens, MAX_EDIT_OUTPUT_TOKENS)
+
 
 def estimate_input_tokens(schema: type[BaseModel], system: str, data: dict) -> int:
     # Match the JSON-schema response format sent by ChatOpenAI. Code and escaped
@@ -43,8 +50,10 @@ def edit_output_estimate(contents: dict[str, str]) -> int:
 
 
 def output_allowance(settings: Settings, schema: type[BaseModel], data: dict) -> int:
-    if schema.__name__ == "EditBatch":
-        return min(settings.groq_edit_output_tokens, edit_output_estimate(data.get("contents", {})))
+    if schema.__name__ in {"EditBatch", "TargetedBatch"}:
+        # Reasoning tokens count against the completion limit too. Reserve the
+        # configured cap for one edit, including JSON and reasoning overhead.
+        return edit_output_cap(settings)
     return settings.groq_output_tokens
 
 

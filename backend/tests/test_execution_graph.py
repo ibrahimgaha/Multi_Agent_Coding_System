@@ -1,12 +1,14 @@
 import asyncio
 from datetime import UTC, datetime
+from uuid import uuid4
 
+import pytest
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 from test_orchestration import StubProvider, initial_state
 
 from app.orchestration.graph import build_graph
-from app.schemas.execution import ExecutionReport, Finding, Review, WorkerResult
+from app.schemas.execution import DeploymentReport, ExecutionReport, Finding, Review, WorkerResult
 from app.schemas.execution import TestReport as PytestResult
 from app.schemas.tasks import AgentResult, Analysis
 
@@ -28,10 +30,11 @@ class RoutingService:
         self.missing_test_command = missing_test_command
         self.calls = []
         self.commits = 0
+        self.preparations = 0
 
     def prepare(self, task_id, deletions):
         return ExecutionReport(
-            workspace_id=task_id, branch="task/test", started_at=datetime.now(UTC)
+            workspace_id=task_id, started_at=datetime.now(UTC)
         )
 
     async def run(self, operation, state, feedback=""):
@@ -69,11 +72,19 @@ class RoutingService:
     def refresh(self, task_id, report):
         report.changed_files = ["module.py"]
         report.diff = "+ value = 2"
-        report.snapshot_digest = f"revision-{self.calls.count('develop')}"
+        report.snapshot_digest = f"{self.calls.count('develop'):064x}"
 
-    def commit(self, task_id, expected_digest):
+    def prepare_deployment(self, task_id, report, branch):
+        self.preparations += 1
+        return DeploymentReport(
+            status="prepared", branch=branch, commit="abc123", checkout_id=uuid4()
+        )
+
+    def push_deployment(self, task_id, report):
         self.commits += 1
-        return "abc123"
+        return report.deployment.model_copy(update={
+            "status": "deployed", "url": "https://github.com/example/repo/tree/feature",
+        })
 
 
 async def start(service, limit):
@@ -95,7 +106,11 @@ def test_repair_then_review_and_commit_approval():
         assert result["execution"]["repair_attempts"] == 1
         assert service.commits == 0
         assert (await graph.aget_state(config)).next == ("commit_approval",)
-        final = await graph.ainvoke(Command(resume=True), config)
+        final = await graph.ainvoke(Command(resume={
+            "action": "deploy", "approval": {
+                "branch": "feature", "snapshot_digest": result["execution"]["snapshot_digest"],
+            },
+        }), config)
         assert final["current_status"] == "completed"
         assert final["execution"]["commit"] == "abc123"
         assert service.commits == 1
@@ -133,10 +148,26 @@ def test_declining_commit_preserves_changes():
     async def run():
         service = RoutingService()
         graph, config, _ = await start(service, 0)
-        result = await graph.ainvoke(Command(resume=False), config)
-        assert result["current_status"] == "completed"
+        result = await graph.ainvoke(Command(resume={"action": "reject"}), config)
+        assert result["current_status"] == "rejected"
         assert result["execution"]["commit"] is None
         assert service.commits == 0
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("decision", [
+    True,
+    {"action": "deploy", "approval": {"branch": "main", "snapshot_digest": "a" * 64}},
+    {"action": "deploy", "approval": {"branch": "feature", "snapshot_digest": "a" * 64}},
+])
+def test_invalid_or_stale_approval_never_prepares_or_pushes(decision):
+    async def run():
+        service = RoutingService()
+        graph, config, _ = await start(service, 0)
+        result = await graph.ainvoke(Command(resume=decision), config)
+        assert result["current_status"] == "failed"
+        assert service.preparations == service.commits == 0
 
     asyncio.run(run())
 

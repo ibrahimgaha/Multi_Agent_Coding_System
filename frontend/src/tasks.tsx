@@ -1,14 +1,18 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import { DeploymentApproval } from './DeploymentApproval'
 
 type Step = { title: string; description: string; expected_outcome: string }
 type Plan = { summary: string; steps: Step[] }
 type LLMRequest = { stage: string; estimated_input_tokens: number; token_budget: number
   output_allowance: number; file_count: number; retry_attempts: number; status: string
   provider_error: string | null }
-type Execution = {
+export type Execution = {
   branch: string | null
   commit: string | null
   git_note: string | null
+  snapshot_digest: string
+  deployment?: { status: string; branch: string | null; commit: string | null
+    url: string | null; error: string | null } | null
   changed_files: string[]
   diff: string
   repair_attempts: number
@@ -18,7 +22,7 @@ type Execution = {
     llm_requests?: LLMRequest[]
     result: { summary: string; implementation_tasks?: string[]; test: { exit_code: number | null; stdout: string; stderr: string
       timed_out: boolean; error: string | null } | null
-      review: { findings: { severity: string; path: string; description: string }[] } | null
+      review: { summary?: string; findings: { severity: string; path: string; description: string }[] } | null
     } | null }[]
 }
 export type Task = {
@@ -165,6 +169,9 @@ export function useTasks() {
     },
     chat: (task_id: string, message: string) => run('/chat', { task_id, message }),
     decide: (id: string, approved: boolean) => run(`/tasks/${id}/${approved ? 'approve' : 'reject'}`, {}),
+    deploy: (id: string, branch: string, snapshot_digest: string) =>
+      run(`/tasks/${id}/deploy`, { branch, snapshot_digest }),
+    rejectDeployment: (id: string) => run(`/tasks/${id}/reject-deployment`, {}),
   }
 }
 
@@ -285,13 +292,21 @@ export function TaskWorkspace({ page, workspace, navigate }: {
               <p>{event.result.test.error}</p></>}
             {event.result?.review?.findings.map((f, j) => <p key={j}>{f.severity} · {f.path} · {f.description}</p>)}
           </details>)}
-          {task.execution.diff && <details><summary>Review diff</summary><pre>{task.execution.diff}</pre></details>}
+          {task.execution.diff && task.current_status !== 'awaiting_commit_approval' &&
+            <details><summary>Review diff</summary><pre>{task.execution.diff}</pre></details>}
+          {task.execution.deployment && <div>
+            <h4>Deployment · {task.execution.deployment.status}</h4>
+            {task.execution.deployment.branch && <p>Branch · <code>{task.execution.deployment.branch}</code></p>}
+            {task.execution.deployment.commit && <p>Commit · <code>{task.execution.deployment.commit}</code></p>}
+            {task.execution.deployment.url && <a href={task.execution.deployment.url} target="_blank"
+              rel="noopener noreferrer">Open GitHub branch</a>}
+            {task.execution.deployment.error && <p className="error-text">{task.execution.deployment.error}</p>}
+          </div>}
         </div>}
-        {task.current_status === 'awaiting_commit_approval' && <div className="form-footer">
-          <span>Approve the displayed changes to create a local commit.</span>
-          <button className="primary" disabled={busy} onClick={() => void workspace.decide(task.task_id, true)}>Approve commit</button>
-          <button className="secondary" disabled={busy} onClick={() => void workspace.decide(task.task_id, false)}>Leave uncommitted</button>
-        </div>}
+        {task.current_status === 'awaiting_commit_approval' && task.execution &&
+          <DeploymentApproval key={task.task_id} execution={task.execution} busy={busy}
+            onApprove={branch => void workspace.deploy(task.task_id, branch, task.execution!.snapshot_digest)}
+            onReject={() => void workspace.rejectDeployment(task.task_id)}/>}
         {task.agent_results.map((r, i) => <div key={i}><h3>Development analysis · {r.source}</h3><p>{r.analysis.approach}</p>
           {(['affected_areas', 'risks', 'verification'] as const).map(k => <div key={k}><h4>{statusLabel(k)}</h4><ul>{r.analysis[k].map((v, j) => <li key={j}>{v}</li>)}</ul></div>)}
         </div>)}

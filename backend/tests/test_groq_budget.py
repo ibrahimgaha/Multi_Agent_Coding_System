@@ -142,10 +142,10 @@ def test_413_reduces_batches_and_preserves_complete_source(tmp_path, monkeypatch
         async def ainvoke(self, messages, **kwargs):
             data = json.loads(messages[1].content)
             calls.append((self.schema.__name__, data))
+            if self.schema.__name__ == "FileSelection" and len(data["files"]) > 1:
+                raise api_error(413, "Limit 8000, Requested 11073")
             if self.schema.__name__ == "FileSelection":
                 parsed = self.schema(paths=data["files"])
-            elif len(data["contents"]) > 1:
-                raise api_error(413, "Limit 8000, Requested 11073")
             else:
                 patches = []
                 for path, content in data["contents"].items():
@@ -161,10 +161,10 @@ def test_413_reduces_batches_and_preserves_complete_source(tmp_path, monkeypatch
     assert len(result.changed_files) == 2
     assert any(d.status == "size_rejected" for d in result.llm_requests)
     assert any(
-        d.stage == "develop.edit" and d.retry_attempts == 1 and d.status == "completed"
+        d.stage == "develop.select" and d.retry_attempts == 1 and d.status == "completed"
         for d in result.llm_requests
     )
-    assert [len(d["contents"]) for name, d in calls if name == "TargetedBatch"] == [2, 1, 1]
+    assert [len(d["contents"]) for name, d in calls if name == "TargetedBatch"] == [1, 1]
     assert all(workspace.read(p).endswith("# updated\n") for p in result.changed_files)
 
 
@@ -213,7 +213,6 @@ def test_size_retry_exhaustion_after_split(tmp_path, monkeypatch):
     provider = ModelProvider(config)
     chat = FakeChat(
         [
-            FileSelection(paths=workspace.files()),
             api_error(413, "Request too large"),
             api_error(413, "Request too large"),
         ]
@@ -221,8 +220,8 @@ def test_size_retry_exhaustion_after_split(tmp_path, monkeypatch):
     monkeypatch.setattr(provider, "_chat_model", lambda: chat)
     with pytest.raises(ProviderUnavailable, match="cannot fit") as caught:
         asyncio.run(run_worker(request, config, provider))
-    assert len(chat.calls) == 3
-    assert len(chat.calls[2][1]["contents"]) < len(chat.calls[1][1]["contents"])
+    assert len(chat.calls) == 2
+    assert len(chat.calls[1][1]["files"]) < len(chat.calls[0][1]["files"])
     assert caught.value.diagnostics[-1].retry_attempts == 1
     assert workspace.changes()[0] == []
 

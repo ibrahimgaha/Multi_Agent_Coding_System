@@ -28,7 +28,7 @@ class Settings(BaseSettings):
     groq_token_budget: int = Field(default=8000, ge=1000, le=1_000_000)
     groq_budget_utilization: float = Field(default=0.85, gt=0, le=0.95)
     groq_output_tokens: int = Field(default=1536, ge=128, le=32768)
-    groq_edit_output_tokens: int = Field(default=4096, ge=256, le=32768)
+    groq_edit_output_tokens: int = Field(default=2048, ge=256, le=32768)
     develop_max_files: int = Field(default=6, ge=1, le=12)
     develop_candidate_files: int = Field(default=18, ge=1, le=64)
     groq_context_retries: int = Field(default=4, ge=0, le=8)
@@ -48,6 +48,8 @@ class Settings(BaseSettings):
     review_agent_url: str = "http://127.0.0.1:9997"
     sandbox_url: str = "http://127.0.0.1:9996"
     sandbox_token: SecretStr | None = None
+    github_repository_url: str = "https://github.com/ibrahimgaha/agent-generated-projects.git"
+    github_token: SecretStr | None = None
     sandbox_timeout_seconds: int = Field(default=120, ge=5, le=600)
     max_repairs: int = Field(default=3, ge=0, le=3)
 

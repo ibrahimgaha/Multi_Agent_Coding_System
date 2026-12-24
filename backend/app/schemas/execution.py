@@ -105,11 +105,26 @@ class ExecutionEvent(BaseModel):
     llm_requests: list[LLMRequestReport] = Field(default_factory=list)
 
 
+class DeploymentApproval(BaseModel):
+    branch: str = Field(min_length=1, max_length=200)
+    snapshot_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class DeploymentReport(BaseModel):
+    status: Literal["approved", "prepared", "deployed", "rejected", "failed", "uncertain"]
+    branch: str | None = None
+    commit: str | None = None
+    url: str | None = None
+    error: str | None = None
+    checkout_id: UUID | None = None
+
+
 class ExecutionReport(BaseModel):
     workspace_id: UUID
     branch: str | None = None
     commit: str | None = None
     git_note: str | None = None
+    deployment: DeploymentReport | None = None
     changed_files: list[str] = Field(default_factory=list)
     diff: str = ""
     snapshot_digest: str = ""

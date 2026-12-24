@@ -106,9 +106,9 @@ def test_live_execution(tmp_path, monkeypatch):
             assert result["current_status"] == "awaiting_approval", result.get("error")
             result = await graph.ainvoke(Command(resume=True), config)
             assert result["current_status"] == "awaiting_commit_approval", result.get("error")
-            result = await graph.ainvoke(Command(resume=True), config)
-            assert result["current_status"] == "completed", result.get("error")
-            assert result["execution"]["commit"]
+            result = await graph.ainvoke(Command(resume={"action": "reject"}), config)
+            assert result["current_status"] == "rejected", result.get("error")
+            assert result["execution"]["deployment"]["status"] == "rejected"
             assert (source / "calculator.py").read_text().endswith("return a - b\n")
         finally:
             for server in servers:

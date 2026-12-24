@@ -72,24 +72,18 @@ def test_agents_review_the_same_current_files(tmp_path, monkeypatch):
     class Provider:
         async def structured(self, schema, instruction, data, **kwargs):
             if schema is EditBatch:
+                path = data["files"][0]
+                contents = {
+                    "csv_stats.py": (
+                        "def get_stats(values):\n    return sum(values) / len(values)\n"
+                    ),
+                    "test_csv_stats.py": (
+                        "from csv_stats import get_stats\n\ndef test_average():\n"
+                        "    assert get_stats([10, 20, 30]) == 20\n"
+                    ),
+                }
                 return EditBatch(
-                    edits=[
-                        FileEdit(
-                            path="csv_stats.py",
-                            operation="create",
-                            content=(
-                                "def get_stats(values):\n    return sum(values) / len(values)\n"
-                            ),
-                        ),
-                        FileEdit(
-                            path="test_csv_stats.py",
-                            operation="create",
-                            content=(
-                                "from csv_stats import get_stats\n\ndef test_average():\n"
-                                "    assert get_stats([10, 20, 30]) == 20\n"
-                            ),
-                        ),
-                    ],
+                    edits=[FileEdit(path=path, operation="create", content=contents[path])],
                     summary="Created",
                     implementation_tasks=["Implement and test"],
                 ), {}

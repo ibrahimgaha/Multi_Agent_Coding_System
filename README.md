@@ -52,7 +52,7 @@ The local API reads the root `.env`. Set the local `DATABASE_URL` port to 5433 a
 
 ## Check the workflow
 
-Create a task in the dashboard. Answer clarification questions when prompted, review the plan, then explicitly approve or reject it. In the default setup, approval calls the agent over A2A and displays its analysis. The Phase 3 override also runs isolated implementation, testing and review, followed by a separate commit approval when applicable. Requests wait for model and agent responses.
+Create a task in the dashboard. Answer clarification questions when prompted, review the plan, then explicitly approve or reject it. In the default setup, approval calls the agent over A2A and displays its analysis. The Phase 3 override also runs isolated implementation, testing and review. A separate approval requires a user-supplied branch name before the Deployment Agent pushes to GitHub. Configure the backend-only `GITHUB_TOKEN` and `GITHUB_REPOSITORY_URL` for this step. Requests wait for model and agent responses.
 
 The browser generates a random workspace key stored in local storage. The API hashes it to scope task access. Anyone with that key can access and approve the workspace tasks. Clearing browser storage loses access. This is a local capability mechanism and does not provide user accounts or production authentication. Keep the service bound to trusted local interfaces.
 
@@ -101,6 +101,6 @@ Task and chat routes require an `X-Workspace-Key` header containing 64 lowercase
 
 ## Scope
 
-The development service keeps its own A2A task records in memory. The orchestrator persists its state in PostgreSQL. Repository inspection, code changes, test execution, GitHub operations, deployments, production authentication, and Langfuse application tracing remain planned. The Testing and Deployment agents are not implemented.
+The development service keeps its own A2A task records in memory. The orchestrator persists its state in PostgreSQL. Phase 3 adds isolated code changes, testing, review and explicitly approved GitHub branch pushes. Automatic merging and production deployment are outside its scope. See [Phase 3 execution](docs/phase3.md) for setup and security limitations.
 
 See [architecture](docs/architecture.md) and [implementation plan](docs/implementation_plan.md) for the flow and next steps.

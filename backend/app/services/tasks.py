@@ -11,6 +11,7 @@ from app.core.config import Settings
 from app.orchestration.graph import build_graph
 from app.schemas.tasks import CreateTask, TaskView
 from app.services.a2a_client import DevelopmentClient
+from app.services.deployment import DeploymentError, validate_branch_name
 from app.services.execution import ExecutionService
 from app.services.llm import ModelProvider, ProviderUnavailable
 from app.services.task_cancellation import signal_stop
@@ -142,7 +143,9 @@ class TaskService:
             values.update(current_status=row["last_status"])
         return TaskView.model_validate(values)
 
-    async def resume(self, task_id: UUID, user_id: str, action: str, value: str | bool) -> TaskView:
+    async def resume(
+        self, task_id: UUID, user_id: str, action: str, value: str | bool | dict
+    ) -> TaskView:
         row = await self.store.find(task_id, user_id)
         graph = await self.ready()
         config = self.config(row["thread_id"])
@@ -151,11 +154,27 @@ class TaskService:
             if row["stopped_at"]:
                 raise TaskError(409, "task_stopped", "This task has been stopped.")
             snapshot = await graph.aget_state(config)
-            expected = {"awaiting_clarification"} if action == "chat" else {
-                "awaiting_approval", "awaiting_commit_approval"
-            }
+            expected = {
+                "chat": {"awaiting_clarification"},
+                "approve": {"awaiting_approval"},
+                "reject": {"awaiting_approval"},
+                "deploy": {"awaiting_commit_approval"},
+                "reject_deployment": {"awaiting_commit_approval"},
+            }.get(action, set())
             if snapshot.values.get("current_status") not in expected or not snapshot.next:
                 raise TaskError(409, "invalid_transition", "Task is not awaiting this action.")
+            if action == "deploy":
+                try:
+                    validate_branch_name(value["approval"]["branch"])
+                except (DeploymentError, KeyError, TypeError) as exc:
+                    raise TaskError(422, "invalid_branch", str(exc) if isinstance(
+                        exc, DeploymentError
+                    ) else "Invalid deployment approval.") from None
+                execution = snapshot.values.get("execution") or {}
+                if value["approval"].get("snapshot_digest") != execution.get("snapshot_digest"):
+                    raise TaskError(
+                        409, "review_changed", "Reload the reviewed task before deploying."
+                    )
             status = "assessing" if action == "chat" else (
                 "committing" if snapshot.values.get("current_status") == "awaiting_commit_approval"
                 else "analyzing"

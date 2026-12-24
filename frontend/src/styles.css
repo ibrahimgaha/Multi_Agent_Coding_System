@@ -120,6 +120,11 @@ h1 { font-size: clamp(27px, 3vw, 37px); font-weight: 650; letter-spacing: -1.7px
 .form-panel label { font-size: 13px; font-weight: 600; display: block; margin-bottom: 7px; }
 textarea { width: 100%; resize: vertical; padding: 13px; background: #111218; color: #e8e8f0; border: 1px solid #343542; border-radius: 9px; font-size: 14px; }
 textarea::placeholder { color: #77798b; }
+.deployment-approval { margin-top: 20px; padding: 16px; border: 1px solid #3a354f; border-radius: 10px; }
+.deployment-approval pre { max-height: 360px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.deployment-approval input { width: 100%; padding: 10px 12px; background: #111218;
+  color: #e8e8f0; border: 1px solid #343542; border-radius: 9px; font: inherit; }
+.deployment-approval input:focus-visible { outline: 2px solid #ad9bff; outline-offset: 3px; }
 .form-footer { justify-content: space-between; gap: 12px; margin-top: 12px; color: #9293a5; font-size: 12px; }
 .spacious { min-height: 230px; }
 .setting-row { justify-content: space-between; padding: 13px 0; border-bottom: 1px solid #2b2c37; font-size: 14px; }

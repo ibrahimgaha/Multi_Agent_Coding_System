@@ -73,7 +73,11 @@ def test_execution_commit_approval_survives_restart():
             graph = build_graph(
                 StubProvider(), AnalysisAgent(), await reopened.ensure(), 3, RoutingService(), 2
             )
-            result = await graph.ainvoke(Command(resume=True), config, durability="sync")
+            result = await graph.ainvoke(Command(resume={
+                "action": "deploy", "approval": {
+                    "branch": "feature", "snapshot_digest": result["execution"]["snapshot_digest"],
+                },
+            }), config, durability="sync")
             assert result["current_status"] == "completed"
             assert result["execution"]["repair_attempts"] == 1
             assert result["execution"]["commit"] == "abc123"

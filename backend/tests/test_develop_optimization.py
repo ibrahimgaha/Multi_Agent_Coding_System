@@ -51,11 +51,11 @@ def test_rank_and_retain_local_dependencies(tmp_path):
         expand_selection(["calculator.py"], explicit, dependencies, 1)
 
 
-def test_output_reservation_grows_with_source_and_is_capped():
+def test_edit_output_reservation_is_capped_independently_of_source():
     config = settings()
     assert edit_output_estimate({"a.py": "x" * 1000}) > edit_output_estimate({"a.py": "x"})
-    assert output_allowance(config, EditBatch, {"contents": {}}) == 3072
-    assert output_allowance(config, EditBatch, {"contents": {"a.py": "x" * 50000}}) == 4096
+    assert output_allowance(config, EditBatch, {"contents": {}}) == 2048
+    assert output_allowance(config, EditBatch, {"contents": {"a.py": "x" * 50000}}) == 2048
 
 
 def test_daily_quota_is_not_retried(monkeypatch):

@@ -4,6 +4,7 @@ from uuid import UUID
 from app.core.config import Settings
 from app.schemas.execution import ExecutionReport, WorkerRequest
 from app.schemas.tasks import Plan
+from app.services.deployment import DeploymentAgent
 from app.services.worker_client import WorkerClient
 from app.services.workspace import Workspace, WorkspaceError, safe_relative
 
@@ -12,6 +13,7 @@ class ExecutionService:
     def __init__(self, settings: Settings):
         self.settings = settings
         self.client = WorkerClient(settings)
+        self.deployment = DeploymentAgent(settings)
 
     def workspace(self, task_id: str) -> Workspace:
         return Workspace(self.settings.workspace_root, UUID(task_id))
@@ -25,13 +27,8 @@ class ExecutionService:
         for path in deletions:
             safe_relative(path)
         workspace = self.workspace(task_id)
-        is_git = workspace.prepare(s.repository_root)
+        workspace.prepare(s.repository_root)
         report = ExecutionReport(workspace_id=task_id, started_at=datetime.now(UTC))
-        if is_git:
-            report.branch = workspace.init_git(UUID(task_id))
-            report.git_note = "Independent task snapshot with a new baseline commit."
-        else:
-            report.git_note = "Source is not a Git repository. Git commit is unavailable."
         report.snapshot_digest = workspace.digest()
         return report
 
@@ -51,8 +48,8 @@ class ExecutionService:
         report.changed_files, report.diff = workspace.changes()
         report.snapshot_digest = workspace.digest()
 
-    def commit(self, task_id: str, expected_digest: str) -> str:
-        workspace = self.workspace(task_id)
-        if not expected_digest or workspace.digest() != expected_digest:
-            raise WorkspaceError("Workspace changed after review. Commit was not created.")
-        return workspace.commit(UUID(task_id))
+    def prepare_deployment(self, task_id: str, report: ExecutionReport, branch: str):
+        return self.deployment.prepare(self.workspace(task_id), report, branch)
+
+    def push_deployment(self, task_id: str, report: ExecutionReport):
+        return self.deployment.push(self.workspace(task_id), report)

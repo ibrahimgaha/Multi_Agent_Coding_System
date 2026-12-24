@@ -6,7 +6,6 @@ import os
 import re
 import shutil
 import stat
-import subprocess
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from uuid import UUID
 
@@ -301,49 +300,3 @@ class Workspace:
             digest.update(name.encode("utf-8") + b"\x00")
             digest.update(len(data).to_bytes(8, "big") + data)
         return digest.hexdigest()
-
-    def git(self, *args: str) -> str:
-        # Ignore host Git configuration and hooks. Arguments are selected by application code.
-        env = {k: v for k, v in os.environ.items() if k in {"PATH", "SYSTEMROOT", "HOME"}}
-        env.update(
-            {
-                "GIT_CONFIG_NOSYSTEM": "1",
-                "GIT_CONFIG_GLOBAL": os.devnull,
-                "GIT_TERMINAL_PROMPT": "0",
-            }
-        )
-        try:
-            result = subprocess.run(
-                [
-                    "git",
-                    "-c",
-                    "core.hooksPath=" + os.devnull,
-                    "-c",
-                    "user.name=Coding System",
-                    "-c",
-                    "user.email=coding-system@localhost",
-                    *args,
-                ],
-                cwd=self.work,
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=30,
-                check=True,
-            )
-        except (OSError, subprocess.SubprocessError):
-            raise WorkspaceError("Git operation failed.") from None
-        return result.stdout.strip()
-
-    def init_git(self, task_id: UUID) -> str:
-        branch = f"task/{task_id}"
-        self.git("init", "-b", branch)
-        self.git("add", "--all")
-        self.git("commit", "--allow-empty", "-m", "Task workspace baseline")
-        return branch
-
-    def commit(self, task_id: UUID) -> str:
-        changed, _ = self.changes()
-        self.git("--literal-pathspecs", "add", "--all", "--", *changed)
-        self.git("commit", "-m", f"Implement task {task_id}")
-        return self.git("rev-parse", "HEAD")

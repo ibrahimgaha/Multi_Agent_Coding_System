@@ -71,6 +71,10 @@ class RequestTooLarge(ProviderUnavailable):
     """The caller must reduce context before making another request."""
 
 
+class CompletionLimitReached(RequestTooLarge):
+    """The completion was truncated and must never be used as an edit."""
+
+
 class StructuredOutputRejected(ProviderUnavailable):
     """The provider could not generate JSON matching the requested schema."""
 
@@ -388,33 +392,23 @@ class ModelProvider:
                                 HumanMessage(content=json.dumps(data, ensure_ascii=False)),
                             ],
                         )
+                    metadata = getattr(result["raw"], "response_metadata", {}) or {}
+                    if (schema.__name__ in EDIT_SCHEMAS
+                            and metadata.get("finish_reason") in {"length", "max_tokens"}):
+                        record("over_budget", attempt, "Output allowance exhausted.")
+                        raise CompletionLimitReached(
+                            "Groq exhausted the edit completion allowance. Split the edit "
+                            "into smaller changes.", diagnostics,
+                        )
                     if result["parsed"] is None:
-                        metadata = getattr(result["raw"], "response_metadata", {}) or {}
                         if metadata.get("finish_reason") in {"length", "max_tokens"}:
                             record("over_budget", attempt, "Output allowance exhausted.")
-                            if (schema.__name__ in EDIT_SCHEMAS
-                                    and len(data.get("contents", {})) <= 1
-                                    and not output_retries
-                                    and allowance < s.groq_edit_output_tokens
-                                    and fits(s, estimate, s.groq_edit_output_tokens)):
-                                allowance = s.groq_edit_output_tokens
-                                output_retries += 1
-                                reduction_reason = "Raised output allowance after truncation."
-                                continue
                             raise RequestTooLarge(
                                 "Groq exhausted the output allowance. Split the source batch "
                                 "or increase GROQ_OUTPUT_TOKENS within the budget.",
                                 diagnostics,
                             )
                         record("failed", attempt, "Structured output could not be parsed.")
-                        if (schema.__name__ in EDIT_SCHEMAS and len(data.get("contents", {})) <= 1
-                                and not output_retries
-                                and allowance < s.groq_edit_output_tokens
-                                and fits(s, estimate, s.groq_edit_output_tokens)):
-                            allowance = s.groq_edit_output_tokens
-                            output_retries += 1
-                            reduction_reason = "Raised output allowance after invalid JSON."
-                            continue
                         raise StructuredOutputRejected(
                             f"Groq returned invalid {schema.__name__} structured output.",
                             diagnostics,
@@ -437,7 +431,13 @@ class ModelProvider:
                     record("over_budget", attempt, "Completion token limit reached.")
                     logger.warning("Groq completion truncated stage=%s allowance=%s",
                                    stage, allowance)
-                    larger = min(s.groq_edit_output_tokens, max(2048, allowance * 2))
+                    if schema.__name__ in EDIT_SCHEMAS:
+                        raise CompletionLimitReached(
+                            "Groq exhausted the edit completion allowance. Split the edit "
+                            "into smaller changes or increase GROQ_EDIT_OUTPUT_TOKENS "
+                            "within the token budget.", diagnostics,
+                        ) from None
+                    larger = min(32768, max(2048, allowance * 2))
                     if not output_retries and larger > allowance and fits(s, estimate, larger):
                         allowance = larger
                         output_retries += 1
@@ -449,7 +449,12 @@ class ModelProvider:
                     ) from None
                 except ValidationError:
                     record("failed", attempt, "Structured output failed schema validation.")
-                    larger = min(s.groq_edit_output_tokens, max(2048, allowance * 2))
+                    if schema.__name__ in EDIT_SCHEMAS:
+                        raise StructuredOutputRejected(
+                            f"Groq returned invalid {schema.__name__} structured output.",
+                            diagnostics,
+                        ) from None
+                    larger = min(32768, max(2048, allowance * 2))
                     if not output_retries and larger > allowance and fits(s, estimate, larger):
                         allowance = larger
                         output_retries += 1
@@ -510,14 +515,6 @@ class ModelProvider:
                         summary = generation_summary(exc.body, schema)
                         logger.warning("Groq JSON validation stage=%s schema=%s generation=%s",
                                        stage, schema.__name__, summary)
-                        if (schema.__name__ in EDIT_SCHEMAS and len(data.get("contents", {})) <= 1
-                                and not output_retries
-                                and allowance < s.groq_edit_output_tokens
-                                and fits(s, estimate, s.groq_edit_output_tokens)):
-                            allowance = s.groq_edit_output_tokens
-                            output_retries += 1
-                            reduction_reason = "Raised output allowance after invalid JSON."
-                            continue
                         if (schema.__name__ in EDIT_SCHEMAS
                                 and len(data.get("contents", {})) <= 1
                                 and not format_retries):
