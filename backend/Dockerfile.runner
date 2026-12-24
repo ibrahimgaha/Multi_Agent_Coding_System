@@ -1,0 +1,8 @@
+FROM docker:27-cli AS dockercli
+FROM python:3.12.10-slim
+COPY --from=dockercli /usr/local/bin/docker /usr/local/bin/docker
+WORKDIR /app
+RUN pip install --no-cache-dir fastapi==0.121.3 uvicorn==0.38.0 \
+    pydantic-settings==2.12.0 redis==6.4.0
+COPY app ./app
+CMD ["uvicorn", "app.sandbox_runner:app", "--host", "0.0.0.0", "--port", "9996"]

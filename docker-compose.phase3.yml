@@ -1,0 +1,96 @@
+# Opt in with: docker compose -f docker-compose.yml -f docker-compose.phase3.yml up --build
+services:
+  backend:
+    environment:
+      EXECUTION_ENABLED: "true"
+      REPOSITORY_ROOT: /source
+      WORKSPACE_ROOT: /workspaces
+      TESTING_AGENT_URL: http://testing-agent:9998
+      REVIEW_AGENT_URL: http://review-agent:9997
+      SANDBOX_URL: http://sandbox-runner:9996
+      SANDBOX_TOKEN: ${SANDBOX_TOKEN:?Set a random SANDBOX_TOKEN}
+      SANDBOX_TIMEOUT_SECONDS: ${SANDBOX_TIMEOUT_SECONDS:-120}
+      MAX_REPAIRS: ${MAX_REPAIRS:-3}
+      EXECUTION_AGENT_TIMEOUT_SECONDS: ${EXECUTION_AGENT_TIMEOUT_SECONDS:-1800}
+    volumes:
+      - type: bind
+        source: ${REPOSITORY_HOST_ROOT:?Set an absolute REPOSITORY_HOST_ROOT}
+        target: /source
+        read_only: true
+      - task_workspaces:/workspaces
+
+  development-agent:
+    environment:
+      EXECUTION_ENABLED: "true"
+      WORKSPACE_ROOT: /workspaces
+      SANDBOX_TOKEN: ${SANDBOX_TOKEN:?Set a random SANDBOX_TOKEN}
+    volumes:
+      - task_workspaces:/workspaces
+
+  testing-agent:
+    build: ./backend
+    command: ["uvicorn", "app.testing_agent:app", "--host", "0.0.0.0", "--port", "9998"]
+    environment: &worker-env
+      LLM_PROVIDER: ${LLM_PROVIDER:-none}
+      LLM_MODEL: ${LLM_MODEL:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      XAI_API_KEY: ${XAI_API_KEY:-}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-60}
+      GROQ_TOKEN_BUDGET: ${GROQ_TOKEN_BUDGET:-8000}
+      GROQ_BUDGET_UTILIZATION: ${GROQ_BUDGET_UTILIZATION:-0.85}
+      GROQ_OUTPUT_TOKENS: ${GROQ_OUTPUT_TOKENS:-1536}
+      GROQ_EDIT_OUTPUT_TOKENS: ${GROQ_EDIT_OUTPUT_TOKENS:-4096}
+      DEVELOP_MAX_FILES: ${DEVELOP_MAX_FILES:-6}
+      DEVELOP_CANDIDATE_FILES: ${DEVELOP_CANDIDATE_FILES:-18}
+      GROQ_CONTEXT_RETRIES: ${GROQ_CONTEXT_RETRIES:-4}
+      GROQ_RATE_RETRIES: ${GROQ_RATE_RETRIES:-2}
+      GROQ_MAX_BACKOFF_SECONDS: ${GROQ_MAX_BACKOFF_SECONDS:-65}
+      GROQ_REDIS_LOCK: "true"
+      REDIS_URL: redis://redis:6379/0
+      EXECUTION_ENABLED: "true"
+      WORKSPACE_ROOT: /workspaces
+      SANDBOX_TOKEN: ${SANDBOX_TOKEN:?Set a random SANDBOX_TOKEN}
+      SANDBOX_URL: http://sandbox-runner:9996
+      SANDBOX_TIMEOUT_SECONDS: ${SANDBOX_TIMEOUT_SECONDS:-120}
+      TESTING_AGENT_URL: http://testing-agent:9998
+      REVIEW_AGENT_URL: http://review-agent:9997
+    volumes:
+      - task_workspaces:/workspaces
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:9998/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  review-agent:
+    build: ./backend
+    command: ["uvicorn", "app.review_agent:app", "--host", "0.0.0.0", "--port", "9997"]
+    environment: *worker-env
+    volumes:
+      - task_workspaces:/workspaces
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:9997/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  sandbox-runner:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.runner
+    environment:
+      SANDBOX_TOKEN: ${SANDBOX_TOKEN:?Set a random SANDBOX_TOKEN}
+      SANDBOX_TIMEOUT_SECONDS: ${SANDBOX_TIMEOUT_SECONDS:-120}
+      REDIS_URL: redis://redis:6379/0
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:9996/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  task_workspaces:

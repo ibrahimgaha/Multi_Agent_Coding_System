@@ -1,0 +1,183 @@
+name: coding-system
+services:
+  postgres:
+    image: pgvector/pgvector:0.8.0-pg16
+    environment:
+      POSTGRES_USER: coding
+      POSTGRES_DB: coding
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run scripts/setup_env.py first}
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./infrastructure/docker/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U coding -d coding"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+  redis:
+    image: redis:7.4.2-alpine
+    ports:
+      - "127.0.0.1:6380:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+  backend:
+    build: ./backend
+    environment:
+      <<: &model-env
+        LLM_PROVIDER: ${LLM_PROVIDER:-none}
+        LLM_MODEL: ${LLM_MODEL:-}
+        OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+        XAI_API_KEY: ${XAI_API_KEY:-}
+        GROQ_API_KEY: ${GROQ_API_KEY:-}
+        OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+        LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-60}
+        GROQ_TOKEN_BUDGET: ${GROQ_TOKEN_BUDGET:-8000}
+        GROQ_BUDGET_UTILIZATION: ${GROQ_BUDGET_UTILIZATION:-0.85}
+        GROQ_OUTPUT_TOKENS: ${GROQ_OUTPUT_TOKENS:-1536}
+        GROQ_EDIT_OUTPUT_TOKENS: ${GROQ_EDIT_OUTPUT_TOKENS:-4096}
+        DEVELOP_MAX_FILES: ${DEVELOP_MAX_FILES:-6}
+        DEVELOP_CANDIDATE_FILES: ${DEVELOP_CANDIDATE_FILES:-18}
+        GROQ_CONTEXT_RETRIES: ${GROQ_CONTEXT_RETRIES:-4}
+        GROQ_RATE_RETRIES: ${GROQ_RATE_RETRIES:-2}
+        GROQ_MAX_BACKOFF_SECONDS: ${GROQ_MAX_BACKOFF_SECONDS:-65}
+        GROQ_REDIS_LOCK: "true"
+        REDIS_URL: redis://redis:6379/0
+      ENVIRONMENT: development
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      DEVELOPMENT_AGENT_URL: http://development-agent:9999
+      AGENT_TIMEOUT_SECONDS: ${AGENT_TIMEOUT_SECONDS:-90}
+      MAX_CLARIFICATIONS: ${MAX_CLARIFICATIONS:-3}
+      DATABASE_URL: postgresql+psycopg://coding:${POSTGRES_PASSWORD}@postgres:5432/coding
+      REDIS_URL: redis://redis:6379/0
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  development-agent:
+    build: ./backend
+    command: ["uvicorn", "app.development_agent:app", "--host", "0.0.0.0", "--port", "9999"]
+    environment:
+      <<: *model-env
+      AGENT_PUBLIC_URL: http://development-agent:9999/
+    ports:
+      - "127.0.0.1:9999:9999"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:9999/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  frontend:
+    build: ./frontend
+    ports:
+      - "127.0.0.1:${FRONTEND_PORT:-18080}:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+
+  # Optional self-hosted tracing stack. Start with --profile observability.
+  clickhouse:
+    image: clickhouse/clickhouse-server:26.3.62.3
+    profiles: ["observability"]
+    environment:
+      CLICKHOUSE_DB: default
+      CLICKHOUSE_USER: langfuse
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-}
+    volumes:
+      - clickhouse_data:/var/lib/clickhouse
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://localhost:8123/ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+
+  minio:
+    image: quay.io/minio/minio:RELEASE.2025-04-22T22-12-26Z
+    profiles: ["observability"]
+    entrypoint: ["/bin/sh", "-c"]
+    command: ["mkdir -p /data/langfuse && exec minio server /data --address :9000"]
+    environment:
+      MINIO_ROOT_USER: langfuse
+      MINIO_ROOT_PASSWORD: ${MINIO_PASSWORD:-}
+    ports:
+      - "127.0.0.1:9090:9000"
+    volumes:
+      - minio_data:/data
+
+  langfuse-worker:
+    image: langfuse/langfuse-worker:4.101.0
+    profiles: ["observability"]
+    environment: &langfuse-env
+      DATABASE_URL: postgresql://coding:${POSTGRES_PASSWORD}@postgres:5432/langfuse
+      NEXTAUTH_URL: http://localhost:3000
+      NEXTAUTH_SECRET: ${LANGFUSE_AUTH_SECRET:-}
+      SALT: ${LANGFUSE_SALT:-}
+      ENCRYPTION_KEY: ${LANGFUSE_ENCRYPTION_KEY:-}
+      CLICKHOUSE_URL: http://clickhouse:8123
+      CLICKHOUSE_MIGRATION_URL: clickhouse://clickhouse:9000
+      CLICKHOUSE_USER: langfuse
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-}
+      CLICKHOUSE_CLUSTER_ENABLED: "false"
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      LANGFUSE_S3_EVENT_UPLOAD_BUCKET: langfuse
+      LANGFUSE_S3_EVENT_UPLOAD_REGION: auto
+      LANGFUSE_S3_EVENT_UPLOAD_ACCESS_KEY_ID: langfuse
+      LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY: ${MINIO_PASSWORD:-}
+      LANGFUSE_S3_EVENT_UPLOAD_ENDPOINT: http://minio:9000
+      LANGFUSE_S3_EVENT_UPLOAD_FORCE_PATH_STYLE: "true"
+      LANGFUSE_S3_MEDIA_UPLOAD_BUCKET: langfuse
+      LANGFUSE_S3_MEDIA_UPLOAD_REGION: auto
+      LANGFUSE_S3_MEDIA_UPLOAD_ACCESS_KEY_ID: langfuse
+      LANGFUSE_S3_MEDIA_UPLOAD_SECRET_ACCESS_KEY: ${MINIO_PASSWORD:-}
+      LANGFUSE_S3_MEDIA_UPLOAD_ENDPOINT: http://minio:9000
+      LANGFUSE_S3_MEDIA_UPLOAD_FORCE_PATH_STYLE: "true"
+      TELEMETRY_ENABLED: "false"
+    depends_on: &langfuse-deps
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+      minio:
+        condition: service_started
+
+  langfuse-web:
+    image: langfuse/langfuse:4.101.0
+    profiles: ["observability"]
+    environment:
+      <<: *langfuse-env
+      LANGFUSE_S3_MEDIA_UPLOAD_ENDPOINT: http://localhost:9090
+      LANGFUSE_S3_MEDIA_UPLOAD_INTERNAL_ENDPOINT: http://minio:9000
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on: *langfuse-deps
+
+volumes:
+  postgres_data:
+  redis_data:
+  clickhouse_data:
+  minio_data:
